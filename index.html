@@ -1357,9 +1357,39 @@ window.DocParser = (function () {
   let store = loadStore();
 
   // 只加载用户自行导入的题库（不内置任何题库）
+  let regraded = false;
   function rebuildBanks() {
     BANKS.length = 0;
-    const prep = b => { (b.questions || []).forEach(normalizeQ); return b; };
+    const prep = b => {
+      (b.questions || []).forEach(q => {
+        const oldOpts = (Array.isArray(q.options) ? q.options : []).map(stripOptPrefix);
+        normalizeQ(q);
+        // 旧版本存下的判断题/选择题记录按新规则重新判定一次，避免历史误判一直显示错误
+        const s = (store.banks || {})[b.id];
+        const r = s && s.records ? s.records[q.id] : null;
+        if (r && r.pick && isOptType(q) && String(q.answer == null ? '' : q.answer).trim() &&
+            (r.status === 'done' || r.status === 'wrong')) {
+          let pick = String(r.pick);
+          // 判断题旧数据选项顺序可能不是 正确/错误，先把旧的选项字母按语义映射到统一后的字母
+          if (q.type === 'judge' && oldOpts.length === 2 && /^[A-D]+$/.test(pick)) {
+            const mapIdx = {};
+            oldOpts.forEach((op, i) => {
+              const sem = judgeLetter(op);
+              if (sem === 'A' || sem === 'B') mapIdx['ABCD'[i]] = sem;
+            });
+            const np = pick.split('').map(ch => mapIdx[ch] || ch).sort().join('');
+            if (np && np !== pick) { pick = np; r.pick = np; regraded = true; }
+          }
+          const ok = isCorrect(q, pick, r.text || '');
+          if (ok !== !!r.right) {
+            r.right = ok;
+            r.status = ok ? 'done' : 'wrong';
+            regraded = true;
+          }
+        }
+      });
+      return b;
+    };
     (store.customBanks || []).forEach(b => {
       if (b && b.questions && b.questions.length) { b.custom = true; BANKS.push(prep(b)); }
     });
@@ -3169,6 +3199,7 @@ window.DocParser = (function () {
   // 启动
   curId = firstUnfinished();
   store.bankIdx = bankIdx;
+  if (regraded) save();
   updateBankHeader();
   renderCatFilter();
   switchView('home');
