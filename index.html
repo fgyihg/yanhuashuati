@@ -1106,10 +1106,11 @@ window.DocParser = (function () {
     return /^(?:正确|对|√|✓|是|错误|错|×|✗|否|T|F|TRUE|FALSE)$/i.test(s);
   }
   function judgeOptionPair(opts) {
+    if (!Array.isArray(opts) || opts.length !== 2) return false;
     const clean = opts.map(stripOptPrefix);
-    return clean.length === 2 &&
-      /^(?:正确|对|√|✓|是|T|TRUE|1)$/i.test(clean[0]) &&
-      /^(?:错误|错|×|✗|否|F|FALSE|0)$/i.test(clean[1]);
+    const a = judgeLetter(clean[0]);
+    const b = judgeLetter(clean[1]);
+    return !!a && !!b && a !== b;
   }
   function answerLetter(v) {
     const s = String(v == null ? '' : v).replace(/[（）()\s]/g, '').trim();
@@ -1240,22 +1241,28 @@ window.DocParser = (function () {
     }
     q.type = inferQType(q);
     if (!TYPE_NAME[q.type]) q.type = 'short';
-    // 统一“答案”与“选项”：判断题按选项实际顺序把语义映射成字母；
+    // 统一“答案”与“选项”：判断题选项固定为「正确 / 错误」，答案统一转成
+    // A=正确、B=错误（判卷时按此语义转换，保证不会因选项顺序出错）；
     // 单选题 / 多选题的答案若是选项文字也映射成字母，避免选“正确”却拿 A 去比文字。
     const rawAns = String(q.answer == null ? '' : q.answer).trim();
     if (q.type === 'judge') {
-      if (!q.options || !q.options.length) q.options = JUDGE_OPTS.slice();
-      const opts = q.options.map(stripOptPrefix);
+      const origOpts = ((q.options && q.options.length) ? q.options : JUDGE_OPTS).map(stripOptPrefix);
+      let sem = '';
       if (rawAns) {
-        if (answerLetter(rawAns) && !isJudgeAnswer(rawAns)) {
-          q.answer = answerLetter(rawAns);
+        if (isJudgeAnswer(rawAns)) {
+          sem = judgeLetter(rawAns);
         } else {
-          const sem = judgeLetter(rawAns);
-          const pos = opts.findIndex(op => judgeLetter(op) === sem);
-          if (pos >= 0) q.answer = 'ABCD'[pos];
-          else if (sem) q.answer = sem;
+          const L = answerLetter(rawAns);
+          if (L) {
+            const pickedText = origOpts['ABCD'.indexOf(L)] || '';
+            sem = judgeLetter(pickedText) || judgeLetter(rawAns);
+          } else {
+            sem = judgeLetter(rawAns);
+          }
         }
       }
+      q.options = JUDGE_OPTS.slice();
+      if (sem === 'A' || sem === 'B') q.answer = sem;
     } else if (isOptType(q)) {
       const opts = (q.options || []).map(stripOptPrefix);
       if (rawAns) {
@@ -1290,14 +1297,8 @@ window.DocParser = (function () {
     const raw = String(q.answer == null ? '' : q.answer).trim();
     let letters = [];
     if (q.type === 'judge') {
-      const sem = judgeLetter(raw);
-      if (isJudgeAnswer(raw) && sem) {
-        const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
-        letters = [idx >= 0 ? 'ABCD'[idx] : (answerLetter(raw) || sem)];
-      } else {
-        const L = answerLetter(raw) || sem;
-        if (L) letters = [L];
-      }
+      const L = judgeLetter(raw) || answerLetter(raw);
+      if (L) letters = [L];
     } else if (q.type === 'multi' || isMultiQ(q)) {
       letters = answerLetters(raw);
     } else {
@@ -2162,20 +2163,18 @@ window.DocParser = (function () {
         if (target.length) return chosen.length > 0 && target.join(',') === chosen.join(',');
       }
       if (q.type === 'judge') {
-        const sem = judgeLetter(q.answer);
-        if (sem && !answerLetter(q.answer)) {
-          const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
-          if (idx >= 0) return pick === 'ABCD'[idx];
-        }
+        const jt = judgeLetter(q.answer);
+        const L = jt || answerLetter(q.answer);
+        if (L) return pick === L;
+        const op = stripOptPrefix((q.options || [])['ABCD'.indexOf(pick)] || '');
+        return !!(jt && judgeLetter(op) === jt);
       }
       const al = answerLetter(q.answer);
       if (al) return pick === al;
       const target = normalize(q.answer);
       const op = stripOptPrefix((q.options || [])['ABCD'.indexOf(pick)] || '');
       if (!target) return false;
-      if (normalize(op) === target) return true;
-      const jt = judgeLetter(q.answer);
-      return !!(jt && judgeLetter(op) === jt);
+      return normalize(op) === target;
     }
     if (q.type === 'short') {
       const a = normalize(q.answer);
@@ -2426,14 +2425,8 @@ window.DocParser = (function () {
     const raw = String(q.answer == null ? '' : q.answer).trim();
     let origLetters = [];
     if (q.type === 'judge') {
-      const sem = judgeLetter(raw);
-      if (isJudgeAnswer(raw) && sem) {
-        const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
-        origLetters = [idx >= 0 ? 'ABCD'[idx] : (answerLetter(raw) || sem)];
-      } else {
-        const L = answerLetter(raw) || sem;
-        if (L) origLetters = [L];
-      }
+      const L = judgeLetter(raw) || answerLetter(raw);
+      if (L) origLetters = [L];
     } else if (q.type === 'multi' || isMultiQ(q)) {
       origLetters = answerLetters(raw);
     } else {
