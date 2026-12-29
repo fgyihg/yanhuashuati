@@ -300,14 +300,13 @@ button{cursor:pointer;border:0;background:none;color:inherit}
         <div class="q-answer" id="qAnswer"></div>
       </div>
 
-      <div class="cat-row" id="catRow" style="display:none"><select id="catFilter"><option value="">全部分类</option></select></div>
-
       <div class="q-footer">
         <button class="btn ghost" id="btnPrev">← 上一题</button>
         <button class="btn primary" id="btnSubmit">提交答案</button>
         <button class="btn primary hide" id="btnNext">下一题 →</button>
         <button class="btn ghost" id="btnNextPlain">下一题 →</button>
       </div>
+      <div class="cat-row" id="catRow" style="display:none"><select id="catFilter"><option value="">全部分类</option></select></div>
       <div class="foot-tools">
         <button class="text-btn" id="btnClear">清除本题作答</button>
         <button class="text-btn" id="btnReset">重置本题库记录</button>
@@ -357,10 +356,10 @@ button{cursor:pointer;border:0;background:none;color:inherit}
             <label>时长（分钟）<input type="number" id="examMinutes" min="1" max="600" value="30"></label>
           </div>
           <div class="exam-types" id="examTypes">
-            <label><input type="checkbox" value="choice" checked> 选择题</label>
+            <label><input type="checkbox" value="single" checked> 单选题</label>
+            <label><input type="checkbox" value="multi" checked> 多选题</label>
             <label><input type="checkbox" value="judge" checked> 判断题</label>
-            <label><input type="checkbox" value="blank" checked> 填空题</label>
-            <label><input type="checkbox" value="solve" checked> 解答题</label>
+            <label><input type="checkbox" value="short" checked> 简答题</label>
           </div>
           <button class="btn primary" id="btnStartExam" style="width:100%">开始模拟考试</button>
         </div>
@@ -1012,19 +1011,30 @@ window.DocParser = (function () {
 
   const BANKS = []; // 不内置任何题库，全部由用户自行导入
   const KEY = 'yanhua_math1_multi_v1';
-  const TYPE_NAME = { choice: '选择题', multi: '多选题', blank: '填空题', solve: '解答题', judge: '判断题' };
+  const TYPE_NAME = { single: '单选题', multi: '多选题', judge: '判断题', short: '简答题' };
   const GROUPS = [
-    { key: 'choice', title: '一、选择题', from: 1, to: 10 },
-    { key: 'blank', title: '二、填空题', from: 11, to: 16 },
-    { key: 'solve', title: '三、解答题', from: 17, to: 22 },
-    { key: 'judge', title: '判断题', from: 0, to: 0 },
+    { key: 'single', title: '一、单选题' },
+    { key: 'multi', title: '二、多选题' },
+    { key: 'judge', title: '三、判断题' },
+    { key: 'short', title: '四、简答题' },
   ];
+  const LEGACY_TYPE = { choice: 'single', blank: 'short', solve: 'short' };
+  function normTypeName(t) { return LEGACY_TYPE[t] || t || ''; }
   const JUDGE_OPTS = ['正确', '错误'];
   function judgeLetter(v) {
     const s = String(v == null ? '' : v).replace(/[（）()\s.．、:：]/g, '');
     if (/^(?:A|正确|对|√|✓|T|TRUE|是|1)$/i.test(s)) return 'A';
     if (/^(?:B|错误|错|×|✗|X|F|FALSE|否|0)$/i.test(s)) return 'B';
     return '';
+  }
+  function isJudgeAnswer(v) {
+    const s = String(v == null ? '' : v).replace(/[（）()\s.．、:：]/g, '');
+    return /^(?:正确|对|√|✓|是|错误|错|×|✗|否|T|F|TRUE|FALSE)$/i.test(s);
+  }
+  function judgeOptionPair(opts) {
+    return opts.length === 2 &&
+      /^(?:正确|对|√|✓|是|T|TRUE|1)$/i.test(String(opts[0]).trim()) &&
+      /^(?:错误|错|×|✗|否|F|FALSE|0)$/i.test(String(opts[1]).trim());
   }
   function answerLetter(v) {
     const s = String(v == null ? '' : v).replace(/[（）()\s]/g, '').trim();
@@ -1046,10 +1056,36 @@ window.DocParser = (function () {
     }
     return letters.sort();
   }
+  function inferQType(q) {
+    const opts = (Array.isArray(q.options) ? q.options : []).map(o => String(o)).filter(o => o.trim());
+    const ans = String(q.answer == null ? '' : q.answer).trim();
+    const declared = normTypeName(q.type);
+    if (judgeOptionPair(opts)) return 'judge';
+    if (opts.length >= 3) {
+      if (!ans) return declared === 'multi' ? 'multi' : 'single';
+      return answerLetters(ans).length > 1 ? 'multi' : 'single';
+    }
+    if (opts.length === 2) {
+      if (!ans) return declared === 'multi' ? 'multi' : (declared === 'judge' ? 'judge' : 'single');
+      const L = answerLetters(ans);
+      if (L.length > 1) return 'multi';
+      if (L.length === 1) return 'single';
+      if (isJudgeAnswer(ans)) return 'judge';
+      return 'single';
+    }
+    if (isJudgeAnswer(ans)) return 'judge';
+    if (declared === 'judge') return 'judge';
+    return 'short';
+  }
+  function isLongShortQ(q) {
+    if (!q || q.type !== 'short') return false;
+    const a = String(q.answer || '').trim();
+    return a.length > 16 || a.includes('\n');
+  }
   function isMultiQ(q) {
     if (!q) return false;
     if (q.type === 'multi') return true;
-    if (q.type === 'choice' && q.options && q.options.length) return answerLetters(q.answer).length > 1;
+    if (q.type === 'single' && q.options && q.options.length) return answerLetters(q.answer).length > 1;
     return false;
   }
   function togglePick(pick, letter) {
@@ -1060,21 +1096,30 @@ window.DocParser = (function () {
   }
   function normalizeQ(q) {
     if (!q) return q;
-    if (!q.type) q.type = 'choice';
+    q.type = normTypeName(q.type) || 'single';
+    // 题干中若残留答案/解析标记，提取到字段并从题干中删除
+    if (q.stem) {
+      const sp = splitMarks(String(q.stem));
+      if (sp.ans || sp.sol) {
+        if (!String(q.answer == null ? '' : q.answer).trim() && sp.ans) q.answer = sp.ans;
+        if (!String(q.solution == null ? '' : q.solution).trim() && sp.sol) q.solution = sp.sol;
+        q.stem = sp.pre;
+      }
+      q.stem = stripStemMarks(q.stem);
+    }
+    q.type = inferQType(q);
+    if (!TYPE_NAME[q.type]) q.type = 'short';
     if (q.type === 'judge') {
       if (!q.options || !q.options.length) q.options = JUDGE_OPTS.slice();
       const L = judgeLetter(q.answer);
       if (L) q.answer = L;
-    }
-    if (q.type === 'choice' && q.options && q.options.length && answerLetters(q.answer).length > 1) {
-      q.type = 'multi';
     }
     return q;
   }
   function isOptType(q) {
     if (!q) return false;
     if (q.type === 'judge' || q.type === 'multi') return true;
-    return q.type === 'choice' && !!(q.options && q.options.length);
+    return q.type === 'single' && !!(q.options && q.options.length);
   }
 
   // ---------------- 本地存储 ----------------
@@ -1272,8 +1317,8 @@ window.DocParser = (function () {
   }
 
   function splitMarks(text) {
-    const ansRe = /(?:【答案】|【参考答案】|【正确答案】|正确答案\s*[:：]|答案\s*[:：]|Answer\s*[:：])/gi;
-    const solRe = /(?:【解析】|【详解】|【解答】|【分析】|【解】|【点睛】|解析\s*[:：]|详解\s*[:：]|分析\s*[:：]|Solution\s*[:：]?)/gi;
+    const ansRe = /(?:【\s*(?:参考|正确|标准)?\s*答案\s*】|(?:参考|正确|标准)\s*答案\s*(?:[:：]|为|是)?|答案\s*(?:[:：]|为|是)|Answer\s*[:：])/gi;
+    const solRe = /(?:【\s*(?:解析|详解|解答|分析|点睛|解)\s*】|(?:解析|详解|分析|解答|点睛)\s*[:：]|Solution\s*[:：]?)/gi;
     const marks = [];
     let m;
     while ((m = ansRe.exec(text))) marks.push({ kind: 'ans', idx: m.index, len: m[0].length });
@@ -1292,6 +1337,16 @@ window.DocParser = (function () {
     return res;
   }
 
+  // 删除题干中残留的答案 / 解析内容（从首个标记处截断，并清理行尾「答案 A」等写法）
+  function stripStemMarks(s) {
+    let t = String(s == null ? '' : s);
+    const markerRe = /(?:【\s*(?:参考|正确|标准)?\s*答案\s*】|【\s*(?:解析|详解|解答|分析|点睛|解)\s*】|(?:参考|正确|标准)\s*答案\s*(?:[:：]|为|是)?|答案\s*(?:[:：]|为|是)|(?:解析|详解|分析|解答|点睛)\s*[:：]|Answer\s*[:：]|Solution\s*[:：]?|故选|故答案为|因此选|应选)/i;
+    const m = t.match(markerRe);
+    if (m) t = t.slice(0, m.index);
+    t = t.replace(/(^|\n)\s*(?:参考|正确|标准)?\s*答案\s*[A-Da-d正确错误对错√×见解析略][^\n]*$/gm, '$1');
+    return t.trim();
+  }
+
   function parseQuestionsFromText(text) {
     const src = String(text || '').replace(/\r\n?/g, '\n');
     const rawLines = src.split('\n').map(s => s.replace(/\u00a0/g, ' ').replace(/\u3000/g, ' ').trim());
@@ -1304,9 +1359,8 @@ window.DocParser = (function () {
     function qTypeOf(t) {
       if (/判断|是非|对错/.test(t)) return 'judge';
       if (/多选|多项选择|不定项/.test(t)) return 'multi';
-      if (/选择/.test(t)) return 'choice';
-      if (/填空/.test(t)) return 'blank';
-      if (/解答|计算|证明|综合|应用|简答|问答/.test(t)) return 'solve';
+      if (/单选|单项选择|选择题|选择/.test(t)) return 'single';
+      if (/填空|简答|问答|解答|计算|证明|综合|应用|主观/.test(t)) return 'short';
       return null;
     }
     // 紧凑答案区：如 "1-5 ABCDA" / "1.A 2.B 3.C 4.D"
@@ -1425,11 +1479,7 @@ window.DocParser = (function () {
       }
       if (!stem) return;
       let type = raw.sec;
-      if (type !== 'judge' && type !== 'multi' && options.length) type = 'choice';
-      if (!type && options.length === 2 && /正确|对|√|✓/.test(options[0]) && /错误|错|×|✗/.test(options[1])) type = 'judge';
-      if (!type && !options.length && /^(?:正确|错误|对|错|√|×|T|F|TRUE|FALSE|是|否)$/i.test(String(ans || '').trim())) type = 'judge';
-      if (!type) type = stem.length > 60 ? 'solve' : 'blank';
-      if (type === 'judge' && !options.length) options = JUDGE_OPTS.slice();
+      if (!type) type = options.length ? 'single' : 'short';
       const q = {
         id: out.length + 1,
         type,
@@ -1486,7 +1536,7 @@ window.DocParser = (function () {
         arr.forEach((b, idx) => {
           const qs = (b.questions || []).map((q, n) => normalizeQ({
             id: q.id != null ? q.id : n + 1,
-            type: q.type || 'choice',
+            type: q.type || '',
             year: q.year || 0,
             category: q.category || '',
             stem: q.stem || '',
@@ -1779,13 +1829,13 @@ window.DocParser = (function () {
       });
       html += '</div>';
       if (multi && r.status === 'todo') html += '<div class="hint">多选题：可选多个选项，选好后点「提交答案」。</div>';
-    } else if (q.type === 'blank' || q.type === 'choice') {
+    } else if (q.type === 'short' && !isLongShortQ(q)) {
       html += `<input class="blank-input" id="blankInput" placeholder="输入你的答案，支持 LaTeX，如 \\dfrac{32}{3}"
         value="${esc(r.text || '')}" ${r.status !== 'todo' ? 'disabled' : ''}>`;
-      html += '<div class="hint">填空可模糊比对：数值、LaTeX 表达式或关键词匹配即算正确。</div>';
+      html += '<div class="hint">简答题：输入答案后点「提交答案」，数值、LaTeX 表达式或关键词匹配即可自动判定。</div>';
     } else {
       html += `<textarea class="solve-area" id="solveInput" placeholder="在此写出解答思路、关键步骤与最终答案（仅本地保存，用于自测对照）" ${r.status !== 'todo' ? 'disabled' : ''}>${esc(r.text || '')}</textarea>`;
-      html += '<div class="hint">解答题需自行对照标准解析给分。</div>';
+      html += '<div class="hint">简答题：写出解答后点「提交答案」查看参考答案与解析，并自行对照给分。</div>';
     }
     body.innerHTML = html;
     renderMath(body);
@@ -1805,13 +1855,14 @@ window.DocParser = (function () {
           }
         };
       });
-    } else if (q.type === 'blank' || q.type === 'choice') {
-      const inp = document.getElementById('blankInput');
-      inp.oninput = () => setRec(q.id, { text: inp.value });
-      inp.onkeydown = e => { if (e.key === 'Enter') submitAnswer(); };
     } else {
+      const inp = document.getElementById('blankInput');
       const ta = document.getElementById('solveInput');
-      ta.oninput = () => setRec(q.id, { text: ta.value });
+      if (inp) {
+        inp.oninput = () => setRec(q.id, { text: inp.value });
+        inp.onkeydown = e => { if (e.key === 'Enter') submitAnswer(); };
+      }
+      if (ta) ta.oninput = () => setRec(q.id, { text: ta.value });
     }
 
     // 答案区
@@ -1840,7 +1891,7 @@ window.DocParser = (function () {
     document.getElementById('btnNextPlain').classList.toggle('hide', r.status !== 'todo');
     document.getElementById('btnSubmit').textContent = !hasAnswer()
       ? '标记已做'
-      : q.type === 'solve' ? '对照解析' : '提交答案';
+      : isLongShortQ(q) ? '对照解析' : '提交答案';
   }
 
   // 答案比对
@@ -1864,7 +1915,7 @@ window.DocParser = (function () {
       const op = (q.options || [])['ABCD'.indexOf(pick)] || '';
       return !!target && normalize(op) === target;
     }
-    if (q.type === 'blank' || q.type === 'choice') {
+    if (q.type === 'short') {
       const a = normalize(q.answer);
       const b = normalize(text);
       if (!b) return false;
@@ -1904,7 +1955,7 @@ window.DocParser = (function () {
       toast('本题暂无答案，已标记完成');
       renderQuestion(); updateTop(); return;
     }
-    if (q.type === 'solve') {
+    if (isLongShortQ(q)) {
       setRec(q.id, { status: 'wrong', right: false });
       renderQuestion(); updateTop(); return;
     }
@@ -2086,7 +2137,7 @@ window.DocParser = (function () {
     const minutes = clamp(parseInt(minEl.value, 10) || 30, 1, 600);
     const types = [...document.querySelectorAll('#examTypes input[type="checkbox"]:checked')].map(x => x.value);
     if (!types.length) { toast('至少选择一种题型'); return; }
-    let pool = qs.filter(q => types.includes(q.type) || (q.type === 'multi' && types.includes('choice')));
+    let pool = qs.filter(q => types.includes(q.type));
     if (!pool.length) { toast('所选题型在当前题库中没有题目'); return; }
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -2149,7 +2200,7 @@ window.DocParser = (function () {
         });
         html += '</div>';
         if (multi) html += '<div class="hint" style="margin-top:6px">多选题：可选多个选项。</div>';
-      } else if (q.type === 'blank' || q.type === 'choice') {
+      } else if (q.type === 'short' && !isLongShortQ(q)) {
         html += `<input class="blank-input" data-qid="${esc(qid)}" placeholder="输入答案" value="${esc(a.text || '')}">`;
       } else {
         html += `<textarea class="solve-area" data-qid="${esc(qid)}" placeholder="在此作答">${esc(a.text || '')}</textarea>`;
@@ -2201,7 +2252,7 @@ window.DocParser = (function () {
     examQs().forEach(q => {
       const qid = String(q.id);
       const a = exam.answers[qid] || {};
-      if (q.type === 'solve') {
+      if (isLongShortQ(q)) {
         if (a.text && String(a.text).trim()) setRec(q.id, { text: a.text });
         return;
       }
@@ -2265,7 +2316,7 @@ window.DocParser = (function () {
       if (q.answer) solHtml += `<div class="list-ans"><b>正确答案：</b>${esc(q.answer)}</div>`;
       if (q.solution) solHtml += `<div class="list-ans" style="border-top:0;margin-top:4px;padding-top:0"><b>${esc(q.label || '【解析】')}</b>${esc(q.solution)}</div>`;
       let selfHtml = '';
-      if (q.type === 'solve' && g === undefined) {
+      if (isLongShortQ(q) && g === undefined) {
         selfHtml = `<div class="exam-self">
           <button class="btn sm ok" data-self="1" data-qid="${esc(qid)}">自评：答对 +${sc} 分</button>
           <button class="btn sm" data-self="0" data-qid="${esc(qid)}">自评：答错</button>
@@ -2660,6 +2711,39 @@ window.DocParser = (function () {
       }
     }
   });
+
+  // 左右滑动切换上一题 / 下一题
+  let swipeId = null, swipeX = 0, swipeY = 0, swipeAt = 0;
+  function anySheetOpen() {
+    return ['bankSheet', 'accSheet'].some(id => {
+      const el = document.getElementById(id);
+      return el && el.classList.contains('show');
+    });
+  }
+  document.addEventListener('touchstart', e => {
+    swipeId = null;
+    if (view !== 'practice') return;
+    if (!e.touches || e.touches.length !== 1) return;
+    if (anySheetOpen()) return;
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const t = e.touches[0];
+    swipeId = t.identifier;
+    swipeX = t.clientX; swipeY = t.clientY; swipeAt = Date.now();
+  }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (swipeId == null || view !== 'practice') { swipeId = null; return; }
+    const t = [...(e.changedTouches || [])].find(x => x.identifier === swipeId);
+    swipeId = null;
+    if (!t) return;
+    if (anySheetOpen()) return;
+    const dx = t.clientX - swipeX, dy = t.clientY - swipeY;
+    if (Date.now() - swipeAt > 900) return;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (!getQ(curId)) return;
+    if (dx < 0) nextQuestion(); else prevQuestion();
+  }, { passive: true });
+  document.addEventListener('touchcancel', () => { swipeId = null; }, { passive: true });
 
   // 微信内置浏览器：禁止双指缩放导致的横向漂移，保留正常滚动
   document.addEventListener('touchmove', e => {
