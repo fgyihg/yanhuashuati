@@ -230,14 +230,6 @@ button{cursor:pointer;border:0;background:none;color:inherit}
 .exam-res.bad{border-left:3px solid var(--bad)}
 .exam-self{display:flex;gap:8px;margin-top:8px}
 
-/* Netlify 免费套餐会在右下角注入徽标：底部导航上移，避免遮挡按钮 */
-@media (max-width: 1040px){
-  .app{padding-bottom:calc(122px + env(safe-area-inset-bottom))}
-  .tabbar{padding-bottom:calc(56px + env(safe-area-inset-bottom))}
-  .toast{bottom:calc(140px + env(safe-area-inset-bottom))}
-  .sheet{padding-bottom:calc(56px + env(safe-area-inset-bottom))}
-}
-
 /* 账号与云同步 */
 .acc-btn{flex:none;min-width:36px;height:36px;padding:0 8px;border-radius:999px;
   background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.3);
