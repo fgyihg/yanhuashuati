@@ -283,7 +283,6 @@ button{cursor:pointer;border:0;background:none;color:inherit}
             <button class="mini-btn" id="btnShuffle">乱序</button>
           </div>
         </div>
-        <div class="cat-row" id="catRow" style="display:none"><select id="catFilter"><option value="">全部分类</option></select></div>
       </div>
 
       <div class="q-card">
@@ -300,6 +299,8 @@ button{cursor:pointer;border:0;background:none;color:inherit}
         <div class="q-body" id="qBody"></div>
         <div class="q-answer" id="qAnswer"></div>
       </div>
+
+      <div class="cat-row" id="catRow" style="display:none"><select id="catFilter"><option value="">全部分类</option></select></div>
 
       <div class="q-footer">
         <button class="btn ghost" id="btnPrev">← 上一题</button>
@@ -1011,7 +1012,7 @@ window.DocParser = (function () {
 
   const BANKS = []; // 不内置任何题库，全部由用户自行导入
   const KEY = 'yanhua_math1_multi_v1';
-  const TYPE_NAME = { choice: '选择题', blank: '填空题', solve: '解答题', judge: '判断题' };
+  const TYPE_NAME = { choice: '选择题', multi: '多选题', blank: '填空题', solve: '解答题', judge: '判断题' };
   const GROUPS = [
     { key: 'choice', title: '一、选择题', from: 1, to: 10 },
     { key: 'blank', title: '二、填空题', from: 11, to: 16 },
@@ -1030,6 +1031,33 @@ window.DocParser = (function () {
     const m = s.match(/^([A-Da-d])(?:[.．、]|$)/);
     return m ? m[1].toUpperCase() : '';
   }
+  // 多选题答案：允许 "AC"、"A,C"、"A、C"、"（A）（C）" 等写法
+  function answerLetters(v) {
+    const s = String(v == null ? '' : v).replace(/[（）()\s]/g, '').trim();
+    if (!s) return [];
+    const letters = [];
+    for (const ch of s) {
+      if ('ABCDabcd'.includes(ch)) {
+        const L = ch.toUpperCase();
+        if (!letters.includes(L)) letters.push(L);
+      } else if (!'、,，.．/'.includes(ch)) {
+        return [];
+      }
+    }
+    return letters.sort();
+  }
+  function isMultiQ(q) {
+    if (!q) return false;
+    if (q.type === 'multi') return true;
+    if (q.type === 'choice' && q.options && q.options.length) return answerLetters(q.answer).length > 1;
+    return false;
+  }
+  function togglePick(pick, letter) {
+    const arr = String(pick || '').split('').filter(c => 'ABCD'.includes(c));
+    const i = arr.indexOf(letter);
+    if (i >= 0) arr.splice(i, 1); else arr.push(letter);
+    return arr.sort().join('');
+  }
   function normalizeQ(q) {
     if (!q) return q;
     if (!q.type) q.type = 'choice';
@@ -1038,11 +1066,14 @@ window.DocParser = (function () {
       const L = judgeLetter(q.answer);
       if (L) q.answer = L;
     }
+    if (q.type === 'choice' && q.options && q.options.length && answerLetters(q.answer).length > 1) {
+      q.type = 'multi';
+    }
     return q;
   }
   function isOptType(q) {
     if (!q) return false;
-    if (q.type === 'judge') return true;
+    if (q.type === 'judge' || q.type === 'multi') return true;
     return q.type === 'choice' && !!(q.options && q.options.length);
   }
 
@@ -1272,6 +1303,7 @@ window.DocParser = (function () {
     const numRe2 = /^第\s*(\d{1,3})\s*题[.．、:：\s]*(.*)$/;
     function qTypeOf(t) {
       if (/判断|是非|对错/.test(t)) return 'judge';
+      if (/多选|多项选择|不定项/.test(t)) return 'multi';
       if (/选择/.test(t)) return 'choice';
       if (/填空/.test(t)) return 'blank';
       if (/解答|计算|证明|综合|应用|简答|问答/.test(t)) return 'solve';
@@ -1393,7 +1425,7 @@ window.DocParser = (function () {
       }
       if (!stem) return;
       let type = raw.sec;
-      if (type !== 'judge' && options.length) type = 'choice';
+      if (type !== 'judge' && type !== 'multi' && options.length) type = 'choice';
       if (!type && options.length === 2 && /正确|对|√|✓/.test(options[0]) && /错误|错|×|✗/.test(options[1])) type = 'judge';
       if (!type && !options.length && /^(?:正确|错误|对|错|√|×|T|F|TRUE|FALSE|是|否)$/i.test(String(ans || '').trim())) type = 'judge';
       if (!type) type = stem.length > 60 ? 'solve' : 'blank';
@@ -1729,18 +1761,24 @@ window.DocParser = (function () {
     let html = '<div class="stem">' + esc(q.stem) + '</div>';
 
     if (isOptType(q)) {
+      const multi = isMultiQ(q);
+      const answerSet = multi
+        ? answerLetters(q.answer)
+        : (answerLetter(q.answer) ? [answerLetter(q.answer)] : []);
+      const picked = String(r.pick || '');
       html += '<div class="options">';
       q.options.forEach((op, i) => {
         const letter = 'ABCD'[i] || String(i + 1);
         let cls = 'opt';
         if (hasAnswer() && r.status !== 'todo') {
-          if (letter === answerLetter(q.answer)) cls += ' correct';
-          else if (r.pick === letter) cls += ' incorrect';
-        } else if (r.pick === letter) cls += ' selected';
+          if (answerSet.includes(letter)) cls += ' correct';
+          else if (picked.includes(letter)) cls += ' incorrect';
+        } else if (picked.includes(letter)) cls += ' selected';
         html += `<div class="${cls}" data-letter="${letter}">
           <span class="letter">${letter}</span><span class="opt-text">${esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, ''))}</span></div>`;
       });
       html += '</div>';
+      if (multi && r.status === 'todo') html += '<div class="hint">多选题：可选多个选项，选好后点「提交答案」。</div>';
     } else if (q.type === 'blank' || q.type === 'choice') {
       html += `<input class="blank-input" id="blankInput" placeholder="输入你的答案，支持 LaTeX，如 \\dfrac{32}{3}"
         value="${esc(r.text || '')}" ${r.status !== 'todo' ? 'disabled' : ''}>`;
@@ -1753,11 +1791,18 @@ window.DocParser = (function () {
     renderMath(body);
 
     if (isOptType(q)) {
+      const multi = isMultiQ(q);
       body.querySelectorAll('.opt').forEach(el => {
         el.onclick = () => {
           if (rec(q.id).status !== 'todo') return;
-          setRec(q.id, { pick: el.dataset.letter });
-          submitAnswer();
+          const letter = el.dataset.letter;
+          if (multi) {
+            setRec(q.id, { pick: togglePick(rec(q.id).pick, letter) });
+            renderQuestion();
+          } else {
+            setRec(q.id, { pick: letter });
+            submitAnswer();
+          }
         };
       });
     } else if (q.type === 'blank' || q.type === 'choice') {
@@ -1808,6 +1853,11 @@ window.DocParser = (function () {
   }
   function isCorrect(q, pick, text) {
     if (isOptType(q)) {
+      if (isMultiQ(q)) {
+        const target = answerLetters(q.answer);
+        const chosen = answerLetters(pick);
+        if (target.length) return chosen.length > 0 && target.join(',') === chosen.join(',');
+      }
       const al = answerLetter(q.answer);
       if (al) return pick === al;
       const target = normalize(q.answer);
@@ -1858,7 +1908,7 @@ window.DocParser = (function () {
       setRec(q.id, { status: 'wrong', right: false });
       renderQuestion(); updateTop(); return;
     }
-    if (isOptType(q) && !r.pick) { toast('请先选择一个选项'); return; }
+    if (isOptType(q) && !r.pick) { toast(isMultiQ(q) ? '请先选择选项（可多选）' : '请先选择一个选项'); return; }
     const isChoiceWithOpts = isOptType(q);
     if (!isChoiceWithOpts && !(r.text || '').trim()) { toast('请先填写答案'); return; }
     const ok = isCorrect(q, r.pick, r.text);
@@ -2036,7 +2086,7 @@ window.DocParser = (function () {
     const minutes = clamp(parseInt(minEl.value, 10) || 30, 1, 600);
     const types = [...document.querySelectorAll('#examTypes input[type="checkbox"]:checked')].map(x => x.value);
     if (!types.length) { toast('至少选择一种题型'); return; }
-    let pool = qs.filter(q => types.includes(q.type));
+    let pool = qs.filter(q => types.includes(q.type) || (q.type === 'multi' && types.includes('choice')));
     if (!pool.length) { toast('所选题型在当前题库中没有题目'); return; }
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -2083,15 +2133,22 @@ window.DocParser = (function () {
         `<span class="exam-score">${q.score || 5} 分</span></div>`;
       html += `<div class="list-body">${esc(q.stem)}</div>`;
       if (opt) {
+        const multi = isMultiQ(q);
+        const picked = String(a.pick || '');
         html += '<div class="options">';
         q.options.forEach((op, j) => {
           const letter = 'ABCD'[j] || String(j + 1);
-          const sel = a.pick === letter ? ' sel' : '';
-          html += `<label class="exam-opt${sel}" data-letter="${letter}">` +
-            `<input type="radio" name="ex_${esc(qid)}" value="${letter}" ${a.pick === letter ? 'checked' : ''}>` +
-            `<span><b>${letter}.</b> ${esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, ''))}</span></label>`;
+          const sel = multi ? (picked.includes(letter) ? ' sel' : '') : (a.pick === letter ? ' sel' : '');
+          const tag = multi ? 'div' : 'label';
+          const input = multi
+            ? `<input type="checkbox" value="${letter}" ${picked.includes(letter) ? 'checked' : ''}>`
+            : `<input type="radio" name="ex_${esc(qid)}" value="${letter}" ${a.pick === letter ? 'checked' : ''}>`;
+          html += `<${tag} class="exam-opt${sel}" data-letter="${letter}">` +
+            input +
+            `<span><b>${letter}.</b> ${esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, ''))}</span></${tag}>`;
         });
         html += '</div>';
+        if (multi) html += '<div class="hint" style="margin-top:6px">多选题：可选多个选项。</div>';
       } else if (q.type === 'blank' || q.type === 'choice') {
         html += `<input class="blank-input" data-qid="${esc(qid)}" placeholder="输入答案" value="${esc(a.text || '')}">`;
       } else {
@@ -2102,15 +2159,30 @@ window.DocParser = (function () {
     box.innerHTML = html;
     renderMath(box);
     box.querySelectorAll('.exam-opt').forEach(el => {
-      el.onclick = () => {
+      el.onclick = (ev) => {
         const wrap = el.closest('.exam-q');
         const qid = wrap ? wrap.dataset.qid : '';
         const letter = el.dataset.letter;
-        exam.answers[qid] = Object.assign(exam.answers[qid] || {}, { pick: letter });
-        const parent = el.parentNode;
-        if (parent) parent.querySelectorAll('.exam-opt').forEach(x => x.classList.toggle('sel', x === el));
-        const inp = el.querySelector('input');
-        if (inp) inp.checked = true;
+        const q = examQs().find(x => String(x.id) === String(qid));
+        if (isMultiQ(q)) {
+          const inp = el.querySelector('input');
+          if (ev.target !== inp && inp) inp.checked = !inp.checked;
+          const pick = [...wrap.querySelectorAll('.exam-opt input')]
+            .filter(x => x.checked).map(x => x.value).sort().join('');
+          exam.answers[qid] = Object.assign(exam.answers[qid] || {}, { pick });
+          wrap.querySelectorAll('.exam-opt').forEach(x => {
+            const i2 = x.querySelector('input');
+            x.classList.toggle('sel', !!(i2 && i2.checked));
+          });
+        } else {
+          exam.answers[qid] = Object.assign(exam.answers[qid] || {}, { pick: letter });
+          const parent = el.parentNode;
+          if (parent) parent.querySelectorAll('.exam-opt').forEach(x => {
+            x.classList.toggle('sel', x === el);
+            const i2 = x.querySelector('input');
+            if (i2) i2.checked = (x === el);
+          });
+        }
       };
     });
     box.querySelectorAll('input.blank-input, textarea.solve-area').forEach(el => {
@@ -2583,7 +2655,8 @@ window.DocParser = (function () {
     else if (q && isOptType(q) && 'ABCD'.includes(e.key.toUpperCase())) {
       const L = e.key.toUpperCase();
       if (rec(q.id).status === 'todo') {
-        setRec(q.id, { pick: L }); submitAnswer();
+        if (isMultiQ(q)) { setRec(q.id, { pick: togglePick(rec(q.id).pick, L) }); renderQuestion(); }
+        else { setRec(q.id, { pick: L }); submitAnswer(); }
       }
     }
   });
