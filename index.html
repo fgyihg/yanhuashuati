@@ -2172,9 +2172,16 @@ window.DocParser = (function () {
         e.target.value = '';
         if (f) uploadAvatar(f);
       };
-      document.getElementById('btnLogout').onclick = async function () {
-        try { await api('logout', 'POST', {}); } catch (e) {}
+      document.getElementById('btnLogout').onclick = function () {
+        const tok = auth.token;
         clearAuth(); toast('已退出登录');
+        if (tok) {
+          fetch(API_BASE + '?action=logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+            body: '{}'
+          }).catch(function () {});
+        }
       };
       syncLabel();
     } else {
