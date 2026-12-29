@@ -1091,6 +1091,10 @@ window.DocParser = (function () {
   const LEGACY_TYPE = { choice: 'single', blank: 'short', solve: 'short' };
   function normTypeName(t) { return LEGACY_TYPE[t] || t || ''; }
   const JUDGE_OPTS = ['正确', '错误'];
+  // 去掉选项文本前的 “A.” “A、” “(A)” 等标号
+  function stripOptPrefix(s) {
+    return String(s == null ? '' : s).replace(/^\s*\(?[A-D]\)?\s*[.、．]?\s*/, '').trim();
+  }
   function judgeLetter(v) {
     const s = String(v == null ? '' : v).replace(/[（）()\s.．、:：]/g, '');
     if (/^(?:A|正确|对|√|✓|T|TRUE|是|1)$/i.test(s)) return 'A';
@@ -1102,9 +1106,10 @@ window.DocParser = (function () {
     return /^(?:正确|对|√|✓|是|错误|错|×|✗|否|T|F|TRUE|FALSE)$/i.test(s);
   }
   function judgeOptionPair(opts) {
-    return opts.length === 2 &&
-      /^(?:正确|对|√|✓|是|T|TRUE|1)$/i.test(String(opts[0]).trim()) &&
-      /^(?:错误|错|×|✗|否|F|FALSE|0)$/i.test(String(opts[1]).trim());
+    const clean = opts.map(stripOptPrefix);
+    return clean.length === 2 &&
+      /^(?:正确|对|√|✓|是|T|TRUE|1)$/i.test(clean[0]) &&
+      /^(?:错误|错|×|✗|否|F|FALSE|0)$/i.test(clean[1]);
   }
   function answerLetter(v) {
     const s = String(v == null ? '' : v).replace(/[（）()\s]/g, '').trim();
@@ -1235,10 +1240,42 @@ window.DocParser = (function () {
     }
     q.type = inferQType(q);
     if (!TYPE_NAME[q.type]) q.type = 'short';
+    // 统一“答案”与“选项”：判断题按选项实际顺序把语义映射成字母；
+    // 单选题 / 多选题的答案若是选项文字也映射成字母，避免选“正确”却拿 A 去比文字。
+    const rawAns = String(q.answer == null ? '' : q.answer).trim();
     if (q.type === 'judge') {
       if (!q.options || !q.options.length) q.options = JUDGE_OPTS.slice();
-      const L = judgeLetter(q.answer);
-      if (L) q.answer = L;
+      const opts = q.options.map(stripOptPrefix);
+      if (rawAns) {
+        if (answerLetter(rawAns) && !isJudgeAnswer(rawAns)) {
+          q.answer = answerLetter(rawAns);
+        } else {
+          const sem = judgeLetter(rawAns);
+          const pos = opts.findIndex(op => judgeLetter(op) === sem);
+          if (pos >= 0) q.answer = 'ABCD'[pos];
+          else if (sem) q.answer = sem;
+        }
+      }
+    } else if (isOptType(q)) {
+      const opts = (q.options || []).map(stripOptPrefix);
+      if (rawAns) {
+        if (isMultiQ(q)) {
+          let L = answerLetters(rawAns);
+          if (!L.length) {
+            const target = normalize(rawAns);
+            L = opts.map((op, i) => (normalize(op) && normalize(op) === target ? 'ABCD'[i] : '')).filter(Boolean);
+          }
+          if (L.length) q.answer = L.join('');
+        } else {
+          let L = answerLetter(rawAns);
+          if (!L) {
+            const target = normalize(rawAns);
+            const idx = opts.findIndex(op => normalize(op) && normalize(op) === target);
+            if (idx >= 0) L = 'ABCD'[idx];
+          }
+          if (L) q.answer = L;
+        }
+      }
     }
     return q;
   }
@@ -1246,6 +1283,33 @@ window.DocParser = (function () {
     if (!q) return false;
     if (q.type === 'judge' || q.type === 'multi') return true;
     return q.type === 'single' && !!(q.options && q.options.length);
+  }
+  // 把答案显示成“字母 + 选项文本”（如 A. 正确 / A. xxx；C. yyy）
+  function answerDisplayHtml(q) {
+    if (!isOptType(q)) return esc(q.answer);
+    const raw = String(q.answer == null ? '' : q.answer).trim();
+    let letters = [];
+    if (q.type === 'judge') {
+      const sem = judgeLetter(raw);
+      if (isJudgeAnswer(raw) && sem) {
+        const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
+        letters = [idx >= 0 ? 'ABCD'[idx] : (answerLetter(raw) || sem)];
+      } else {
+        const L = answerLetter(raw) || sem;
+        if (L) letters = [L];
+      }
+    } else if (q.type === 'multi' || isMultiQ(q)) {
+      letters = answerLetters(raw);
+    } else {
+      const L = answerLetter(raw);
+      if (L) letters = [L];
+    }
+    if (!letters.length) return esc(q.answer);
+    return letters.map(L => {
+      const i = 'ABCD'.indexOf(L);
+      const t = stripOptPrefix((q.options || [])[i] || '');
+      return L + (t ? '. ' + esc(t) : '');
+    }).join('；');
   }
 
   // ---------------- 本地存储 ----------------
@@ -2013,7 +2077,7 @@ window.DocParser = (function () {
           else if (picked.includes(letter)) cls += ' incorrect';
         } else if (picked.includes(letter)) cls += ' selected';
         html += `<div class="${cls}" data-letter="${letter}">
-          <span class="letter">${letter}</span><span class="opt-text">${esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, ''))}</span></div>`;
+          <span class="letter">${letter}</span><span class="opt-text">${esc(stripOptPrefix(op))}</span></div>`;
       });
       html += '</div>';
       if (multi && r.status === 'todo') html += '<div class="hint">多选题：可选多个选项，选好后点「提交答案」。</div>';
@@ -2063,7 +2127,7 @@ window.DocParser = (function () {
       ansBox.className = 'q-answer show';
       ansBox.innerHTML = `
         <div class="verdict ${ok ? 'ok' : 'bad'}">${ok ? '✓ 回答正确' : '✗ 回答有误'} · 你的答案：${your}</div>
-        <div class="ans-line"><b>【答案】</b>${esc(q.answer)}</div>
+        <div class="ans-line"><b>【答案】</b>${answerDisplayHtml(q)}</div>
         <div class="sol-line"><div class="sol-label">${esc(q.label || '【解析】')}</div>${esc(q.solution)}</div>`;
       renderMath(ansBox);
     } else {
@@ -2097,11 +2161,21 @@ window.DocParser = (function () {
         const chosen = answerLetters(pick);
         if (target.length) return chosen.length > 0 && target.join(',') === chosen.join(',');
       }
+      if (q.type === 'judge') {
+        const sem = judgeLetter(q.answer);
+        if (sem && !answerLetter(q.answer)) {
+          const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
+          if (idx >= 0) return pick === 'ABCD'[idx];
+        }
+      }
       const al = answerLetter(q.answer);
       if (al) return pick === al;
       const target = normalize(q.answer);
-      const op = (q.options || [])['ABCD'.indexOf(pick)] || '';
-      return !!target && normalize(op) === target;
+      const op = stripOptPrefix((q.options || [])['ABCD'.indexOf(pick)] || '');
+      if (!target) return false;
+      if (normalize(op) === target) return true;
+      const jt = judgeLetter(q.answer);
+      return !!(jt && judgeLetter(op) === jt);
     }
     if (q.type === 'short') {
       const a = normalize(q.answer);
@@ -2314,6 +2388,67 @@ window.DocParser = (function () {
     if (!exam) return [];
     return exam.ids.map(id => questions().find(x => String(x.id) === String(id))).filter(Boolean);
   }
+  function shuffleIdx(n) {
+    const arr = [];
+    for (let i = 0; i < n; i++) arr.push(i);
+    for (let i = n - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  // 考试选项顺序：单/多选随机打乱，判断题保持「正确 / 错误」顺序固定
+  function examOptOrder(qid, q) {
+    const n = (q.options || []).length;
+    const base = [];
+    for (let i = 0; i < n; i++) base.push(i);
+    const ord = exam && exam.optOrders && exam.optOrders[String(qid)];
+    return (Array.isArray(ord) && ord.length === n) ? ord : base;
+  }
+  function examDisplayToOrig(qid, q, pick) {
+    const ord = examOptOrder(qid, q);
+    const out = [];
+    String(pick || '').split('').forEach(L => {
+      const pos = 'ABCD'.indexOf(L);
+      if (pos >= 0 && ord[pos] !== undefined) out.push('ABCD'[ord[pos]]);
+    });
+    return out.sort().join('');
+  }
+  function examPickText(q, order, pick) {
+    return String(pick || '').split('').filter(c => 'ABCD'.includes(c)).map(L => {
+      const dispPos = 'ABCD'.indexOf(L);
+      const origIdx = order[dispPos];
+      const t = stripOptPrefix((q.options || [])[origIdx] || '');
+      return L + (t ? '. ' + esc(t) : '');
+    }).join('；');
+  }
+  function examCorrectText(q, order) {
+    const raw = String(q.answer == null ? '' : q.answer).trim();
+    let origLetters = [];
+    if (q.type === 'judge') {
+      const sem = judgeLetter(raw);
+      if (isJudgeAnswer(raw) && sem) {
+        const idx = (q.options || []).findIndex(op => judgeLetter(stripOptPrefix(op)) === sem);
+        origLetters = [idx >= 0 ? 'ABCD'[idx] : (answerLetter(raw) || sem)];
+      } else {
+        const L = answerLetter(raw) || sem;
+        if (L) origLetters = [L];
+      }
+    } else if (q.type === 'multi' || isMultiQ(q)) {
+      origLetters = answerLetters(raw);
+    } else {
+      const L = answerLetter(raw);
+      if (L) origLetters = [L];
+    }
+    if (!origLetters.length) return esc(raw);
+    return origLetters.map(oL => {
+      const origIdx = 'ABCD'.indexOf(oL);
+      const dispPos = order.indexOf(origIdx);
+      const dispL = dispPos >= 0 ? 'ABCD'[dispPos] : oL;
+      const t = stripOptPrefix((q.options || [])[origIdx] || '');
+      return dispL + (t ? '. ' + esc(t) : '');
+    }).join('；');
+  }
   function startExam() {
     if (virtualMode) { toast('请先切换到具体题库再开始模拟考试'); return; }
     if (exam && exam.active) return;
@@ -2332,12 +2467,18 @@ window.DocParser = (function () {
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
     const picked = pool.slice(0, Math.min(count, pool.length));
+    const optOrders = {};
+    picked.forEach(q => {
+      if (!q || !isOptType(q) || q.type === 'judge') return;
+      const n = (q.options || []).length;
+      if (n > 1) optOrders[String(q.id)] = shuffleIdx(n);
+    });
     exam = {
       active: true, submitted: false,
       ids: picked.map(q => String(q.id)),
       startAt: Date.now(), durationMs: minutes * 60000,
       answers: {}, grade: {}, bankId: bankKey(), bankName: bank().name,
-      totalMinutes: minutes,
+      totalMinutes: minutes, optOrders,
     };
     document.getElementById('examHome').style.display = 'none';
     document.getElementById('examActive').style.display = '';
@@ -2374,8 +2515,10 @@ window.DocParser = (function () {
       if (opt) {
         const multi = isMultiQ(q);
         const picked = String(a.pick || '');
+        const order = examOptOrder(qid, q);
+        const dispOpts = order.map(idx => (q.options || [])[idx] || '');
         html += '<div class="options">';
-        q.options.forEach((op, j) => {
+        dispOpts.forEach((op, j) => {
           const letter = 'ABCD'[j] || String(j + 1);
           const sel = multi ? (picked.includes(letter) ? ' sel' : '') : (a.pick === letter ? ' sel' : '');
           const tag = multi ? 'div' : 'label';
@@ -2384,7 +2527,7 @@ window.DocParser = (function () {
             : `<input type="radio" name="ex_${esc(qid)}" value="${letter}" ${a.pick === letter ? 'checked' : ''}>`;
           html += `<${tag} class="exam-opt${sel}" data-letter="${letter}">` +
             input +
-            `<span><b>${letter}.</b> ${esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, ''))}</span></${tag}>`;
+            `<span><b>${letter}.</b> ${esc(stripOptPrefix(op))}</span></${tag}>`;
         });
         html += '</div>';
         if (multi) html += '<div class="hint" style="margin-top:6px">多选题：可选多个选项。</div>';
@@ -2445,9 +2588,11 @@ window.DocParser = (function () {
         return;
       }
       if (isOptType(q)) {
-        const ok = !!q.answer && isCorrect(q, a.pick, '');
+        // 考试中选项可能被打乱：先把界面上的显示字母换回题库原始字母再判分
+        const origPick = examDisplayToOrig(qid, q, a.pick);
+        const ok = !!q.answer && isCorrect(q, origPick, '');
         exam.grade[qid] = ok;
-        if (a.pick) setRec(q.id, { status: ok ? 'done' : 'wrong', right: ok, pick: a.pick });
+        if (a.pick) setRec(q.id, { status: ok ? 'done' : 'wrong', right: ok, pick: origPick });
       } else {
         const ok = !!q.answer && isCorrect(q, a.pick, a.text || '');
         exam.grade[qid] = ok;
@@ -2495,13 +2640,14 @@ window.DocParser = (function () {
       else if (g === false) wrongN++;
       else pendingN++;
       const opt = isOptType(q);
-      const your = opt ? (a.pick ? '(' + a.pick + ')' : '未作答')
+      const order = opt ? examOptOrder(qid, q) : [];
+      const your = opt ? (a.pick ? examPickText(q, order, a.pick) : '未作答')
         : (a.text && String(a.text).trim() ? esc(a.text) : '未作答');
       const badge = g === true ? '<span class="card-badge done">✓ 正确</span>'
         : g === false ? '<span class="card-badge wrong">✗ 错误</span>'
         : '<span class="card-badge todo">待自评</span>';
       let solHtml = '';
-      if (q.answer) solHtml += `<div class="list-ans"><b>正确答案：</b>${esc(q.answer)}</div>`;
+      if (q.answer) solHtml += `<div class="list-ans"><b>正确答案：</b>${opt ? examCorrectText(q, order) : esc(q.answer)}</div>`;
       if (q.solution) solHtml += `<div class="list-ans" style="border-top:0;margin-top:4px;padding-top:0"><b>${esc(q.label || '【解析】')}</b>${esc(q.solution)}</div>`;
       let selfHtml = '';
       if (isLongShortQ(q) && g === undefined) {
@@ -2512,7 +2658,7 @@ window.DocParser = (function () {
       }
       return `<div class="exam-q exam-res ${g === true ? 'ok' : g === false ? 'bad' : ''}">
         <div class="list-head"><span class="n">${i + 1}.</span><span class="q-type">${TYPE_NAME[q.type] || '题目'}</span>${badge}<span class="exam-score">${sc} 分</span></div>
-        <div class="list-body">${esc(q.stem)}${opt ? '<div class="options">' + q.options.map((op, j) => '<div class="opt">' + 'ABCD'[j] + '. ' + esc(op.replace(/^\s*\(?[A-D]\)?\s*[.、]?\s*/, '')) + '</div>').join('') + '</div>' : ''}</div>
+        <div class="list-body">${esc(q.stem)}${opt ? '<div class="options">' + order.map((origIdx, pos) => '<div class="opt">' + 'ABCD'[pos] + '. ' + esc(stripOptPrefix((q.options || [])[origIdx] || '')) + '</div>').join('') + '</div>' : ''}</div>
         <div class="list-ans"><b>你的答案：</b>${your}</div>
         ${solHtml}
         ${selfHtml}
