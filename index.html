@@ -1408,7 +1408,19 @@ window.DocParser = (function () {
         if (ansCur) ansCur.lines.push('');
         continue;
       }
-      if (!inAns && ansHeadRe.test(line)) { inAns = true; cur = null; ansCur = null; continue; }
+      const headLine = line.replace(/^#{1,6}\s*/, '').replace(/^\*\*(.*?)\*\*$/, '$1').trim();
+      const ah = headLine.match(/^(?:参考答案|答案解析|答案与解析|答案及解析|答案|正确答案)\s*[:：]?\s*(.*)$/);
+      if (!inAns && ah && (!ah[1] || compactAnswers(ah[1]))) {
+        inAns = true; cur = null; ansCur = null;
+        if (ah[1]) {
+          const ca0 = compactAnswers(ah[1]);
+          if (ca0) Object.keys(ca0).forEach(k => {
+            const num = Number(k);
+            if (!ansMap[num]) ansMap[num] = { num, lines: [ca0[k]] };
+          });
+        }
+        continue;
+      }
       if (inAns) {
         const ca = compactAnswers(line);
         if (ca) {
@@ -1428,13 +1440,23 @@ window.DocParser = (function () {
         }
         continue;
       }
-      if (catRe.test(line)) { cur = null; category = line; continue; }
-      if (/^#{1,6}\s+\S/.test(line)) { cur = null; category = line.replace(/^#{1,6}\s*/, ''); continue; }
-      const ms = line.match(secRe);
+      // 无「参考答案」标题时也识别紧凑答案行，如 "1-5 ABCDA" / "1.A 2.B 3.C"
+      const caOut = compactAnswers(line);
+      if (caOut) {
+        Object.keys(caOut).forEach(k => {
+          const num = Number(k);
+          if (!ansMap[num]) ansMap[num] = { num, lines: [caOut[k]] };
+        });
+        cur = null;
+        continue;
+      }
+      if (catRe.test(headLine)) { cur = null; category = headLine; continue; }
+      if (/^#{1,6}\s+\S/.test(line)) { cur = null; category = headLine; continue; }
+      const ms = headLine.match(secRe);
       if (ms) {
         cur = null;
         const ty = qTypeOf(ms[1]);
-        if (ty) sectionType = ty; else { sectionType = null; category = ms[1].trim() || line; }
+        if (ty) sectionType = ty; else { sectionType = null; category = ms[1].trim() || headLine; }
         continue;
       }
       const mq = line.match(numRe) || line.match(numRe3) || line.match(numRe2);
