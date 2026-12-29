@@ -1164,9 +1164,65 @@ window.DocParser = (function () {
     if (i >= 0) arr.splice(i, 1); else arr.push(letter);
     return arr.sort().join('');
   }
+  // 题干里内嵌的括号答案（如“（B）”“（A、C）”“（答案：B）”“（√）”“【答案：B】”）
+  // 返回 { text, answer }：answer 只取第一个命中，text 为删除括号答案后的题干。
+  function extractBracketAnswers(s, opts) {
+    opts = opts || {};
+    let t = String(s == null ? '' : s);
+    const found = [];
+    const add = v => { const x = String(v == null ? '' : v).trim(); if (x) found.push(x); };
+    // 1) 带“答案/正确答案/参考答案”字样的括号（含中英文括号与方括号）
+    t = t.replace(/[（(\[【]\s*(?:参考|正确|标准)?\s*答案\s*(?:[:：]|为|是)?\s*([^（）()\[\]【】]{1,30}?)\s*[）)\]】]/g, (m0, v) => {
+      let x = String(v).trim();
+      const onlyLetters = x.replace(/[^A-Da-d]/g, '').toUpperCase();
+      if (onlyLetters && /^[A-Da-d\s、,，/.．]+$/.test(x)) x = onlyLetters;
+      add(x);
+      return '';
+    });
+    // 2) 判断题括号：（√）（×）（正确）（错误）（对）（错）等
+    if (opts.judge) {
+      t = t.replace(/[（(]\s*(√|×|✓|✗|正确|错误|对|错|TRUE|FALSE|是|否)\s*[）)]/g, (m0, v) => { add(v); return ''; });
+    }
+    // 3) 选项字母括号：（B）（ A ）（AC）（A、C）（A,C）等；只对选项题/判断题处理，避免误删数学括号
+    if (opts.opt || opts.judge) {
+      t = t.replace(/[（(\[【]\s*([A-Da-d](?:\s*[、,，/]?\s*[A-Da-d]){0,3})\s*[）)\]】]/g, (m0, v) => {
+        const x = String(v).replace(/[^A-Da-d]/g, '').toUpperCase();
+        if (x) add(x);
+        return '';
+      });
+    } else {
+      // 非选项题只在题干首尾处理“（A）”这类括号答案，避免误删中间的正常括号
+      t = t.replace(/^\s*[（(\[【]\s*([A-Da-d](?:\s*[、,，/]?\s*[A-Da-d]){0,3})\s*[）)\]】]/, (m0, v) => {
+        const x = String(v).replace(/[^A-Da-d]/g, '').toUpperCase();
+        if (x) add(x);
+        return '';
+      });
+      t = t.replace(/[（(\[【]\s*([A-Da-d](?:\s*[、,，/]?\s*[A-Da-d]){0,3})\s*[）)\]】]\s*$/, (m0, v) => {
+        const x = String(v).replace(/[^A-Da-d]/g, '').toUpperCase();
+        if (x) add(x);
+        return '';
+      });
+    }
+    t = t.replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+|[ \t]+$/g, '');
+    return { text: t, answer: found.length ? found[0] : '' };
+  }
+
   function normalizeQ(q) {
     if (!q) return q;
-    q.type = normTypeName(q.type) || 'single';
+    const declared = normTypeName(q.type);
+    q.type = declared || 'single';
+    const optArr = (Array.isArray(q.options) ? q.options : []).map(o => String(o));
+    const hasOpts = optArr.some(o => o.trim());
+    const judgeLike = declared === 'judge' || judgeOptionPair(optArr) || (!hasOpts && isJudgeAnswer(q.answer));
+    const optLike = hasOpts || declared === 'single' || declared === 'multi' || judgeLike;
+    // 先把题干里内嵌的括号答案提取出来并从题干删除（在做 splitMarks 之前，避免留下半个括号）
+    if (q.stem) {
+      const br = extractBracketAnswers(String(q.stem), { opt: optLike, judge: judgeLike });
+      if (br.text !== String(q.stem)) {
+        q.stem = br.text;
+        if (!String(q.answer == null ? '' : q.answer).trim() && br.answer) q.answer = br.answer;
+      }
+    }
     // 题干中若残留答案/解析标记，提取到字段并从题干中删除
     if (q.stem) {
       const sp = splitMarks(String(q.stem));
@@ -1237,6 +1293,7 @@ window.DocParser = (function () {
   let catFilter = '';
   let shuffleSeed = Number(store.shuffleSeed || 0);
   let shuffled = false;
+  let randomIds = null; // 随机练习：从当前题库随机抽取的子集 id 列表
   let curId = 1;
   let exam = null;
   let examTimer = null;
@@ -1257,7 +1314,10 @@ window.DocParser = (function () {
 
   function virtualBank(kind) {
     const qs = [];
-    BANKS.forEach(b => {
+    const curBank = BANKS[bankIdx];
+    // 错题集汇总全部题库；收藏题集只按当前题库分库显示
+    const scope = kind === 'favo' ? (curBank ? [curBank] : []) : BANKS;
+    scope.forEach(b => {
       const s = bankState(b.id);
       (b.questions || []).forEach(q => {
         const r = s.records[q.id];
@@ -1275,7 +1335,8 @@ window.DocParser = (function () {
     });
     return {
       id: '__' + kind + '__',
-      name: kind === 'wrong' ? '错题集（全部题库）' : '收藏题集（全部题库）',
+      name: kind === 'wrong' ? '错题集（全部题库）'
+        : (curBank ? '收藏题集（' + curBank.name + '）' : '收藏题集'),
       sub: (kind === 'wrong' ? '答错的题目自动收录' : '你收藏的题目') + ' · ' + qs.length + ' 题',
       hasAnswer: true,
       virtual: true,
@@ -1375,15 +1436,25 @@ window.DocParser = (function () {
         const letter = pi === 1 ? m[2] : m[1];
         res.push({ letter, start: m.index, end: re.lastIndex });
       }
-      if (res.length >= 2 && res[0].letter === 'A') {
-        let ok = true;
-        for (let i = 1; i < res.length; i++) {
-          if (res[i].letter <= res[i - 1].letter) { ok = false; break; }
+      // 从某个“A”开始，取连续严格递增的选项标记；跳过题干中“（ B ）”等括号答案的干扰
+      for (let k = 0; k < res.length; k++) {
+        if (res[k].letter !== 'A') continue;
+        const seq = [res[k]];
+        for (let i = k + 1; i < res.length; i++) {
+          if (res[i].letter > seq[seq.length - 1].letter) seq.push(res[i]);
         }
-        if (ok) return res;
+        if (seq.length >= 2) return seq;
       }
     }
     return [];
+  }
+
+  // 标记是否被括号包住（如“（答案：B）”“【解析：…】”），这类标记交给括号答案提取处理
+  function markInsideBracket(text, idx, endIdx) {
+    const before = text.slice(Math.max(0, idx - 3), idx);
+    if (!/[（(【\[]\s*$/.test(before)) return false;
+    const after = text.slice(endIdx, endIdx + 80);
+    return /[）)】\]]/.test(after);
   }
 
   function splitMarks(text) {
@@ -1391,8 +1462,16 @@ window.DocParser = (function () {
     const solRe = /(?:【\s*(?:解析|详解|解答|分析|点睛|解)\s*】|(?:解析|详解|分析|解答|点睛)\s*[:：]|Solution\s*[:：]?)/gi;
     const marks = [];
     let m;
-    while ((m = ansRe.exec(text))) marks.push({ kind: 'ans', idx: m.index, len: m[0].length });
-    while ((m = solRe.exec(text))) marks.push({ kind: 'sol', idx: m.index, len: m[0].length });
+    while ((m = ansRe.exec(text))) {
+      if (!markInsideBracket(text, m.index, m.index + m[0].length)) {
+        marks.push({ kind: 'ans', idx: m.index, len: m[0].length });
+      }
+    }
+    while ((m = solRe.exec(text))) {
+      if (!markInsideBracket(text, m.index, m.index + m[0].length)) {
+        marks.push({ kind: 'sol', idx: m.index, len: m[0].length });
+      }
+    }
     marks.sort((a, b) => a.idx - b.idx);
     const res = { pre: text, ans: '', sol: '' };
     if (!marks.length) return res;
@@ -1698,10 +1777,11 @@ window.DocParser = (function () {
       <div class="bank-info"><div class="bank-name">错题集（全部题库）</div>
       <div class="bank-meta">答错的题目自动收录 · ${wrongN} 题</div></div>
       <span class="bank-tag has-ans">错题</span></div>`;
+    const favoCur = BANKS[bankIdx];
     html += `<div class="bank-item ${virtualMode === 'favo' ? 'active' : ''}" data-virtual="favo">
       <span class="bank-radio"></span>
-      <div class="bank-info"><div class="bank-name">收藏题集（全部题库）</div>
-      <div class="bank-meta">你收藏的题目 · ${favoN} 题</div></div>
+      <div class="bank-info"><div class="bank-name">收藏题集${favoCur ? '（' + esc(favoCur.name) + '）' : ''}</div>
+      <div class="bank-meta">当前题库收藏的题目 · ${favoN} 题</div></div>
       <span class="bank-tag">收藏</span></div>`;
     html += BANKS.map((b, i) => {
       const s = bankState(b.id);
@@ -1742,7 +1822,7 @@ window.DocParser = (function () {
     document.getElementById('bankMask').classList.remove('show');
   }
   function resetPracticeFlags() {
-    favoOnly = false; shuffled = false; catFilter = '';
+    favoOnly = false; shuffled = false; catFilter = ''; randomIds = null;
     document.getElementById('btnFavoOnly').classList.remove('on');
     document.getElementById('btnShuffle').classList.remove('on');
   }
@@ -1824,6 +1904,11 @@ window.DocParser = (function () {
   // ---------------- 当前展示序列 ----------------
   function visibleIds() {
     let ids = questions().map(q => q.id);
+    if (randomIds) {
+      const idSet = {};
+      ids.forEach(id => { idSet[String(id)] = id; });
+      ids = randomIds.map(id => idSet[String(id)]).filter(id => id !== undefined);
+    }
     if (shuffled) {
       ids = ids.map(id => {
         const s = String(id) + '#' + shuffleSeed;
@@ -2744,10 +2829,29 @@ window.DocParser = (function () {
   }
   function enterPractice(flag, emptyMsg) {
     if (!questions().length) { toast('请先导入题库'); openSheet(); return; }
+    if (flag === 'random') {
+      // 从当前题库随机抽取 20 题（不足 20 题则全部）
+      const pool = questions().map(q => q.id);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+      }
+      randomIds = pool.slice(0, 20).map(String);
+      favoOnly = false; shuffled = false; catFilter = '';
+      const fb = document.getElementById('btnFavoOnly'); if (fb) fb.classList.remove('on');
+      const sb = document.getElementById('btnShuffle'); if (sb) sb.classList.remove('on');
+      const ids0 = visibleIds();
+      if (ids0.length) curId = ids0[0];
+      switchView('practice');
+      toast('已从题库随机抽取 ' + randomIds.length + ' 题');
+      return;
+    }
     if (flag === 'shuffle') {
+      randomIds = null;
       shuffled = true; shuffleSeed = (shuffleSeed + 1) % 1000;
       const sb = document.getElementById('btnShuffle'); if (sb) sb.classList.add('on');
     } else if (flag === 'favo') {
+      randomIds = null;
       favoOnly = true;
       const fb = document.getElementById('btnFavoOnly'); if (fb) fb.classList.add('on');
     }
@@ -2758,10 +2862,11 @@ window.DocParser = (function () {
   }
   bindHome('homePractice', () => {
     if (!questions().length) { toast('请先导入题库'); openSheet(); return; }
+    resetPracticeFlags();
     switchView('practice');
   });
   bindHome('homeExam', () => switchView('exam'));
-  bindHome('homeShuffle', () => enterPractice('shuffle'));
+  bindHome('homeShuffle', () => enterPractice('random'));
   bindHome('homeFavo', () => enterPractice('favo', '还没有收藏的题目'));
   bindHome('homeWrong', () => selectVirtual('wrong'));
   bindHome('homeFavoSet', () => selectVirtual('favo'));
