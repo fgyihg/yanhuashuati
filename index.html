@@ -1846,7 +1846,8 @@ window.DocParser = (function () {
     document.getElementById('topDone').textContent = done;
     document.getElementById('topScore').textContent = hasAnswer() ? score : '—';
     const wn = hasAnswer() ? qs.filter(q => rec(q.id).status === 'wrong').length : 0;
-    document.getElementById('wrongCount').textContent = wn;
+    const wcEl = document.getElementById('wrongCount');
+    if (wcEl) { wcEl.textContent = wn; wcEl.style.display = wn ? '' : 'none'; }
     const hd = document.getElementById('homeDone');
     if (hd) hd.textContent = done;
     const ht = document.getElementById('homeTotal');
